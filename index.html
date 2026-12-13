@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G-code 刀路模擬器與切片預覽｜CNC &amp; 3D Printer Slicer</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--ink:#e2e8f0;--mut:#94a3b8;--acc:#38bdf8;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:16px}h1{font-size:1.35rem;margin:0 0 4px}.sub{color:var(--mut);font-size:.9rem;margin:0}
+main{padding:0 12px 24px;display:grid;gap:12px;max-width:1100px;margin:auto}
+@media(min-width:900px){main{grid-template-columns:1.4fr 1fr}}
+.card{background:var(--card);border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;background:#020617;border-radius:10px}
+label{font-size:.85rem;color:var(--mut);display:block;margin-top:8px}
+input[type=range]{width:100%}select,input[type=number]{background:#0f172a;color:var(--ink);border:1px solid #334155;border-radius:8px;padding:6px;width:100%}
+textarea{width:100%;height:220px;background:#020617;color:#a5f3fc;border:1px solid #334155;border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:.82rem}
+button{background:#0ea5e9;color:#fff;border:0;border-radius:9px;padding:9px 12px;font-size:.92rem;cursor:pointer;margin:3px 2px}
+button.alt{background:#334155}button.on{background:#0369a1;outline:2px solid var(--acc)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+table{width:100%;border-collapse:collapse;font-size:.88rem}td,th{padding:4px 6px;border-bottom:1px solid #334155;text-align:right}th:first-child,td:first-child{text-align:left}
+.mut{color:var(--mut);font-size:.85rem}.warn{color:var(--warn);font-size:.85rem}
+#notes{max-height:130px;overflow:auto;font-size:.8rem;color:var(--warn);white-space:pre-wrap}
+footer{padding:16px;color:var(--mut);font-size:.82rem;max-width:1100px;margin:auto}
+.legend span{margin-right:12px;font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>🛠️ G-code 刀路模擬器與切片預覽</h1>
+<p class="sub">CNC G-code Toolpath Simulator + 3D Printer Slicer — 解析 G0/G1/G2/G3、絕對/相對座標、播放刀路、估算時間；切片模式將簡單形狀切成層，預覽外牆與填充。</p>
+</header>
+<main>
+<section class="card">
+<div>
+<button id="modeGcode" class="on">📜 G-code 模擬</button>
+<button id="modeSlicer" class="alt">🧱 切片器 Slicer</button>
+</div>
+<canvas id="view" width="720" height="560" aria-label="刀路預覽畫布"></canvas>
+<p class="legend"><span style="color:#38bdf8">━ 切削/擠出路徑</span><span style="color:#64748b">┄ 快速移動 G0</span><span style="color:#fbbf24">● 刀具/噴頭</span><span style="color:#f87171">━ 已走過</span></p>
+
+<div id="gcodeControls">
+<label>範例程式</label>
+<select id="sample"></select>
+<label>播放進度 <span id="progVal"></span></label>
+<input type="range" id="progress" min="0" max="1000" step="1" value="1000">
+<div>
+<button id="playBtn">▶ 播放</button>
+<button id="restartBtn" class="alt">⏮ 從頭</button>
+<label style="display:inline-block;margin-left:8px">速度
+<select id="speed" style="width:auto"><option value="0.25">0.25×</option><option value="1" selected>1×</option><option value="4">4×</option><option value="16">16×</option></select></label>
+<label style="display:inline-block;margin-left:8px">視圖
+<select id="viewMode" style="width:auto"><option value="xy">俯視 XY</option><option value="xz">側視 XZ</option><option value="iso">等角投影</option></select></label>
+</div>
+<label>G-code（可貼上自己的程式，按「解析」）</label>
+<textarea id="gcodeText" spellcheck="false"></textarea>
+<button id="parseBtn">🔍 解析 G-code</button>
+<button id="downloadBtn" class="alt">⬇ 下載 .gcode</button>
+<div id="notes"></div>
+</div>
+
+<div id="slicerControls" hidden>
+<div class="grid2">
+<div><label>形狀</label><select id="shape">
+<option value="box">📦 方盒 Box</option><option value="cylinder">🛢 圓柱 Cylinder</option>
+<option value="cone">🔺 圓錐 Cone</option><option value="sphere">⚽ 球體 Sphere</option></select></div>
+<div><label>尺寸：寬/直徑 (mm)</label><input type="number" id="sizeXY" value="40" min="5" max="200"></div>
+<div><label>高度 (mm)</label><input type="number" id="sizeZ" value="30" min="2" max="200"></div>
+<div><label>層高 layer height (mm)</label><input type="number" id="layerH" value="0.2" min="0.05" max="1" step="0.05"></div>
+<div><label>線寬 line width (mm)</label><input type="number" id="lineW" value="0.45" min="0.2" max="1.2" step="0.05"></div>
+<div><label>外牆圈數 perimeters</label><input type="number" id="perims" value="2" min="1" max="6"></div>
+<div><label>填充密度 infill (%)</label><input type="number" id="infill" value="20" min="0" max="100"></div>
+<div><label>列印速度 (mm/s)</label><input type="number" id="printSpeed" value="50" min="5" max="300"></div>
+</div>
+<label>預覽層 <span id="layerVal"></span></label>
+<input type="range" id="layer" min="0" max="10" step="1" value="0">
+<button id="sliceBtn">🧱 重新切片</button>
+<button id="sliceToGcodeBtn" class="alt">📜 產生 G-code 並載入模擬器</button>
+<p class="mut">切片簡化（誠實標示）：僅支援方盒/圓柱/圓錐/球體的解析截面；填充為直線網格（逐層旋轉 90°），無支撐、裙邊、回抽、加速度與溫度控制；球體/圓錐頂部懸空在真實列印需支撐。</p>
+</div>
+</section>
+
+<section class="card">
+<h2 style="margin-top:0;font-size:1.05rem" id="statsTitle">刀路統計</h2>
+<table id="stats"></table>
+<p class="warn">⏱ 時間估算為「路徑長 ÷ 進給率」的理想值，未計加減速、換刀、加熱與回抽，真實加工時間通常更長。</p>
+<h2 style="font-size:1.05rem">支援的 G-code 子集</h2>
+<p class="mut">
+G0 快速移動、G1 直線切削/擠出、G2/G3 圓弧（XY 平面，I/J 圓心偏置；不支援 R 半徑寫法）、
+G90/G91 絕對/相對座標、G20/G21 英吋/公釐、G28 回原點、F 進給率（mm/min）、E 擠出量（追蹤耗材）。
+M 碼（如 M104 加熱、M106 風扇）與其他未支援指令會被<b>忽略並列在下方註記</b>，不會假裝執行。
+註解支援 <code>;</code> 與 <code>(...)</code>。不支援刀具補償（G41/G42）、鑽孔循環（G81 等）、座標系偏移（G54 等）與巨集。
+</p>
+</section>
+</main>
+<footer>
+⚠️ 免責聲明：本頁為教育用途的模擬與估算工具，<b>不可用於控制真實 CNC 機台或 3D 列印機</b>，估算值不保證準確。實際加工/列印前請以機台製造商手冊、專業 CAM/切片軟體與安全程序為準，並先空跑驗證。
+</footer>
+
+<script>
+'use strict';
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const dist3=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+
+/* ================= G-code parser =================
+   Supported: G0 G1 G2 G3 G20 G21 G28 G90 G91, words X Y Z E F I J.
+   Everything else -> note, ignored. */
+function arcPoints(from,to,center,clockwise){
+ const r0=Math.hypot(from[0]-center[0],from[1]-center[1]);
+ let a0=Math.atan2(from[1]-center[1],from[0]-center[0]);
+ let a1=Math.atan2(to[1]-center[1],to[0]-center[0]);
+ const full=Math.hypot(to[0]-from[0],to[1]-from[1])<1e-9;
+ let sweep;
+ if(full)sweep=clockwise?-2*Math.PI:2*Math.PI;
+ else if(clockwise){sweep=a1-a0;while(sweep>=0)sweep-=2*Math.PI;}
+ else{sweep=a1-a0;while(sweep<=0)sweep+=2*Math.PI;}
+ const steps=Math.max(4,Math.ceil(Math.abs(sweep)*r0/1.5)); // ~1.5mm chords
+ const pts=[];
+ for(let i=1;i<=steps;i++){
+   const a=a0+sweep*i/steps;
+   pts.push([center[0]+r0*Math.cos(a),center[1]+r0*Math.sin(a),
+             from[2]+(to[2]-from[2])*i/steps]); // helical Z interpolation
+ }
+ pts[pts.length-1]=to.slice();
+ return {points:pts,sweep,radius:r0,arcLength:Math.abs(sweep)*r0};
+}
+
+function parseGcode(text,opts){
+ opts=opts||{};
+ const rapidFeed=opts.rapidFeed||3000; // mm/min assumed for G0
+ let pos=[0,0,0],ePos=0,absolute=true,scale=1,feed=600,mode=null;
+ const segments=[],notes=[];
+ let filament=0,retracts=0;
+ const lines=String(text||'').split(/\r?\n/);
+ lines.forEach((raw,idx)=>{
+   const lineNo=idx+1;
+   let s=raw.replace(/\([^)]*\)/g,'');
+   const semi=s.indexOf(';');if(semi>=0)s=s.slice(0,semi);
+   s=s.trim();if(!s)return;
+   const words={};let gCodes=[],mCodes=[];
+   const re=/([A-Za-z])\s*(-?\d*\.?\d+)/g;let m,matched=false;
+   while((m=re.exec(s))!==null){matched=true;
+     const letter=m[1].toUpperCase(),val=parseFloat(m[2]);
+     if(letter==='G')gCodes.push(val);
+     else if(letter==='M')mCodes.push(val);
+     else words[letter]=val;
+   }
+   if(!matched){notes.push('第 '+lineNo+' 行：無法解析「'+raw.trim()+'」，已忽略');return;}
+   mCodes.forEach(c=>notes.push('第 '+lineNo+' 行：M'+c+' 已忽略（本模擬器不執行 M 碼）'));
+   let move=null;
+   gCodes.forEach(g=>{
+     if(g===90)absolute=true;
+     else if(g===91)absolute=false;
+     else if(g===21)scale=1;
+     else if(g===20)scale=25.4;
+     else if(g===0||g===1||g===2||g===3){mode=g;move=g;}
+     else if(g===28){move='home';}
+     else notes.push('第 '+lineNo+' 行：G'+g+' 未支援，已忽略');
+   });
+   if(words.F!=null)feed=words.F*scale;
+   const hasXYZ=('X'in words)||('Y'in words)||('Z'in words);
+   if(move==null&&hasXYZ&&mode!=null)move=mode; // modal motion
+   if(move==null){
+     if(words.E!=null){ // extrusion-only (retract/prime)
+       const de=absolute?words.E-ePos:words.E;
+       if(de>0)filament+=de;else retracts++;
+       ePos=absolute?words.E:ePos+words.E;
+     }
+     return;
+   }
+   const from=pos.slice();
+   let to;
+   if(move==='home')to=[0,0,0];
+   else to=[0,1,2].map(i=>{
+     const L='XYZ'[i];
+     if(!(L in words))return pos[i];
+     return absolute?words[L]*scale:pos[i]+words[L]*scale;
+   });
+   let points=[to],length;
+   if(move===2||move===3){
+     if(!('I'in words)&&!('J'in words)){
+       notes.push('第 '+lineNo+' 行：G'+move+' 缺 I/J 圓心偏置（不支援 R 寫法），以直線代替');
+       length=dist3(from,to);
+     }else{
+       const center=[from[0]+(words.I||0)*scale,from[1]+(words.J||0)*scale];
+       const arc=arcPoints(from,to,center,move===2);
+       points=arc.points;
+       length=Math.hypot(arc.arcLength,to[2]-from[2]);
+     }
+   }else length=dist3(from,to);
+   let dE=0;
+   if(words.E!=null){
+     dE=absolute?words.E-ePos:words.E;
+     if(dE>0)filament+=dE;else if(dE<0)retracts++;
+     ePos=absolute?words.E:ePos+words.E;
+   }
+   const effFeed=(move===0||move==='home')?rapidFeed:feed;
+   if(length>1e-9||dE!==0){
+     segments.push({type:(move===0||move==='home')?'rapid':(move===2||move===3?'arc':'cut'),
+       from,to,points,length,feed:effFeed,time:length/effFeed*60, // seconds
+       line:lineNo,dE});
+   }
+   pos=to;
+ });
+ /* stats */
+ let cutLen=0,rapidLen=0,time=0;
+ const bbox={min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]};
+ const zLevels=new Set();
+ segments.forEach(sg=>{
+   if(sg.type==='rapid')rapidLen+=sg.length;else cutLen+=sg.length;
+   time+=sg.time;
+   [sg.from].concat(sg.points).forEach(p=>{
+     for(let i=0;i<3;i++){bbox.min[i]=Math.min(bbox.min[i],p[i]);bbox.max[i]=Math.max(bbox.max[i],p[i]);}
+   });
+   if(sg.type!=='rapid')zLevels.add(Math.round(sg.to[2]*100)/100);
+ });
+ if(!segments.length){bbox.min=[0,0,0];bbox.max=[0,0,0];}
+ return {segments,notes,cutLength:cutLen,rapidLength:rapidLen,totalTime:time,
+   bbox,filament,retracts,endPos:pos,layers:zLevels.size,rapidFeed};
+}
+
+/* position along toolpath at time t (seconds) -> {pos, segIndex} */
+function positionAtTime(parsed,t){
+ let acc=0;
+ for(let i=0;i<parsed.segments.length;i++){
+   const sg=parsed.segments[i];
+   if(t<=acc+sg.time||i===parsed.segments.length-1){
+     const frac=sg.time>0?clamp((t-acc)/sg.time,0,1):1;
+     // walk polyline by arc length
+     let remain=frac*sg.length,prev=sg.from;
+     for(const p of sg.points){
+       const d=dist3(prev,p);
+       if(remain<=d){const f=d>0?remain/d:0;
+         return {pos:[0,1,2].map(k=>prev[k]+(p[k]-prev[k])*f),segIndex:i};}
+       remain-=d;prev=p;
+     }
+     return {pos:sg.to.slice(),segIndex:i};
+   }
+   acc+=sg.time;
+ }
+ return {pos:[0,0,0],segIndex:-1};
+}
+
+/* ================= Slicer ================= */
+function crossSection(shape,sizeXY,sizeZ,z){
+ // returns {kind:'rect'|'circle', half (rect half-width) or r (circle radius)} or null
+ const t=clamp(z/sizeZ,0,1);
+ if(shape==='box')return {kind:'rect',half:sizeXY/2};
+ if(shape==='cylinder')return {kind:'circle',r:sizeXY/2};
+ if(shape==='cone'){const r=sizeXY/2*(1-t);return r>0.01?{kind:'circle',r}:null;}
+ if(shape==='sphere'){
+   const R=sizeZ/2,dz=z-R,r2=R*R-dz*dz;
+   if(r2<=0.0001)return null;
+   return {kind:'circle',r:Math.min(Math.sqrt(r2),sizeXY/2)};
+ }
+ return null;
+}
+function sliceShape(opts){
+ const shape=opts.shape,sizeXY=opts.sizeXY,sizeZ=opts.sizeZ;
+ const layerH=opts.layerH,lineW=opts.lineW,perims=Math.max(1,opts.perimeters|0);
+ const infill=clamp(opts.infill,0,1),speed=opts.speed||50; // mm/s
+ const nLayers=Math.max(1,Math.round(sizeZ/layerH));
+ const layers=[];let totalLen=0;
+ for(let li=0;li<nLayers;li++){
+   const z=(li+0.5)*layerH,cs=crossSection(shape,sizeXY,sizeZ,z);
+   const paths=[]; // {points:[[x,y]..],closed,kind}
+   if(cs){
+     for(let p=0;p<perims;p++){
+       const inset=(p+0.5)*lineW;
+       if(cs.kind==='rect'){
+         const h=cs.half-inset;if(h<=0)break;
+         paths.push({kind:'perimeter',closed:true,
+           points:[[-h,-h],[h,-h],[h,h],[-h,h]]});
+       }else{
+         const r=cs.r-inset;if(r<=0)break;
+         const n=Math.max(12,Math.min(96,Math.round(2*Math.PI*r/2)));
+         const pts=[];for(let i=0;i<n;i++){const a=i/n*2*Math.PI;pts.push([r*Math.cos(a),r*Math.sin(a)]);}
+         paths.push({kind:'perimeter',closed:true,points:pts});
+       }
+     }
+     if(infill>0.001){
+       const spacing=lineW/infill;
+       const inner=(cs.kind==='rect'?cs.half:cs.r)-perims*lineW;
+       if(inner>0){
+         const horiz=(li%2===0);
+         for(let d=-inner+spacing/2;d<inner;d+=spacing){
+           let half;
+           if(cs.kind==='rect')half=inner;
+           else{const v=inner*inner-d*d;if(v<=0)continue;half=Math.sqrt(v);}
+           paths.push({kind:'infill',closed:false,
+             points:horiz?[[-half,d],[half,d]]:[[d,-half],[d,half]]});
+         }
+       }
+     }
+   }
+   let len=0;
+   paths.forEach(pa=>{
+     for(let i=1;i<pa.points.length;i++)
+       len+=Math.hypot(pa.points[i][0]-pa.points[i-1][0],pa.points[i][1]-pa.points[i-1][1]);
+     if(pa.closed&&pa.points.length>1){
+       const a=pa.points[pa.points.length-1],b=pa.points[0];
+       len+=Math.hypot(a[0]-b[0],a[1]-b[1]);
+     }
+   });
+   totalLen+=len;
+   layers.push({z:Math.min(sizeZ,(li+1)*layerH),paths,length:len});
+ }
+ const fil=filamentEstimate(totalLen,lineW,layerH);
+ return {layers,nLayers,totalLength:totalLen,time:totalLen/speed,
+   filamentMm:fil.mm,filamentM:fil.m,filamentG:fil.g,opts};
+}
+function filamentEstimate(pathLen,lineW,layerH,filDia){
+ filDia=filDia||1.75;
+ const vol=pathLen*lineW*layerH; // mm^3 deposited (rectangular bead approx)
+ const mm=vol/(Math.PI*Math.pow(filDia/2,2));
+ return {mm,m:mm/1000,g:vol/1000*1.24,volumeMm3:vol}; // PLA density 1.24 g/cm3
+}
+function slicedToGcode(sliced){
+ const o=sliced.opts,feed=Math.round((o.speed||50)*60);
+ let e=0,out=['; generated by gcode-simulator slicer (educational)',
+   '; shape='+o.shape+' layerH='+o.layerH+' lineW='+o.lineW+' infill='+Math.round(o.infill*100)+'%',
+   'G21 ; mm','G90 ; absolute','M104 S200 ; ignored by simulator','M140 S60 ; ignored by simulator',
+   'G28','G1 Z5 F3000'];
+ const ePerMm=(o.lineW*o.layerH)/(Math.PI*Math.pow(1.75/2,2));
+ sliced.layers.forEach((layer,li)=>{
+   out.push('; layer '+(li+1)+' z='+layer.z.toFixed(2));
+   layer.paths.forEach(pa=>{
+     const pts=pa.closed?pa.points.concat([pa.points[0]]):pa.points;
+     out.push('G0 X'+pts[0][0].toFixed(2)+' Y'+pts[0][1].toFixed(2)+' Z'+layer.z.toFixed(2)+' F3000');
+     for(let i=1;i<pts.length;i++){
+       const d=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+       e+=d*ePerMm;
+       out.push('G1 X'+pts[i][0].toFixed(2)+' Y'+pts[i][1].toFixed(2)+' E'+e.toFixed(3)+' F'+feed);
+     }
+   });
+ });
+ out.push('M104 S0 ; ignored by simulator','M84 ; ignored by simulator');
+ return out.join('\n');
+}
+
+/* ================= Samples ================= */
+const SAMPLES={
+ square:{label:'⬜ CNC 方形口袋（G1）',code:[
+  '; Square pocket 40x40, depth 2mm','G21','G90','G0 Z5','G0 X0 Y0',
+  'G1 Z-2 F200','G1 X40 Y0 F600','G1 X40 Y40','G1 X0 Y40','G1 X0 Y0',
+  'G0 Z5','M30'].join('\n')},
+ circle:{label:'⭕ CNC 圓形（G2/G3 圓弧）',code:[
+  '; Full circle r=25 then arc','G21','G90','G0 Z5','G0 X25 Y0','G1 Z-1 F200',
+  'G2 X25 Y0 I-25 J0 F800 ; clockwise full circle',
+  'G3 X-25 Y0 I-25 J0 F800 ; counter-clockwise half',
+  'G0 Z5','M30'].join('\n')},
+ star:{label:'⭐ 星形 + 相對座標（G91）',code:[
+  '; Star via relative moves','G21','G90','G0 X50 Y10 Z2','G1 Z-1 F200','G91',
+  'G1 X-29.4 Y40.5 F700','G1 X34.6 Y-11.2','G1 X-42.7 Y0','G1 X34.6 Y11.2',
+  'G1 X-29.4 Y-40.5','G90','G0 Z5','M30'].join('\n')},
+ printer:{label:'🧱 3D 列印小方塊（E 擠出）',code:[
+  '; 20mm calibration cube, 3 layers shown','G21','G90','M104 S200','M140 S60',
+  'G28','G1 Z0.2 F3000',
+  'G1 X0 Y0 E0.0 F1500','G1 X20 Y0 E0.8','G1 X20 Y20 E1.6','G1 X0 Y20 E2.4','G1 X0 Y0 E3.2',
+  'G1 Z0.4','G1 X20 Y0 E4.0','G1 X20 Y20 E4.8','G1 X0 Y20 E5.6','G1 X0 Y0 E6.4',
+  'G1 Z0.6','G1 X20 Y0 E7.2','G1 X20 Y20 E8.0','G1 X0 Y20 E8.8','G1 X0 Y0 E9.6',
+  'M104 S0','M84'].join('\n')},
+ inch:{label:'📏 英吋單位（G20）',code:[
+  '; 1 inch square','G20','G90','G0 Z0.2','G0 X0 Y0','G1 Z-0.05 F8',
+  'G1 X1 Y0 F20','G1 X1 Y1','G1 X0 Y1','G1 X0 Y0','G21','G0 Z5'].join('\n')}
+};
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+const canvas=$('view');let ctx=null;
+try{ctx=canvas&&canvas.getContext?canvas.getContext('2d'):null;}catch(e){ctx=null;}
+const state={mode:'gcode',parsed:null,sliced:null,progress:1,playing:false,
+ speed:1,view:'xy',layer:0,playT:0,lastTs:null};
+
+function fmtTime(s){
+ if(s<60)return s.toFixed(1)+' 秒';
+ const m=Math.floor(s/60),sec=Math.round(s%60);
+ if(m<60)return m+' 分 '+sec+' 秒';
+ return Math.floor(m/60)+' 小時 '+(m%60)+' 分';
+}
+function fitTransform(pts){
+ const W=canvas?canvas.width:720,H=canvas?canvas.height:560;
+ let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+ pts.forEach(p=>{minX=Math.min(minX,p[0]);maxX=Math.max(maxX,p[0]);
+                 minY=Math.min(minY,p[1]);maxY=Math.max(maxY,p[1]);});
+ if(!isFinite(minX)){minX=-10;maxX=10;minY=-10;maxY=10;}
+ const pad=12,dx=Math.max(1,maxX-minX),dy=Math.max(1,maxY-minY);
+ const sc=Math.min((W-2*pad)/dx,(H-2*pad)/dy);
+ return {map:p=>[W/2+(p[0]-(minX+maxX)/2)*sc,H/2-(p[1]-(minY+maxY)/2)*sc],scale:sc};
+}
+function projectPt(p){
+ if(state.view==='xz')return [p[0],p[2]];
+ if(state.view==='iso')return [(p[0]-p[1])*0.866,(p[0]+p[1])*0.5-p[2]*1.2];
+ return [p[0],p[1]];
+}
+function draw(){
+ if(!ctx||!canvas)return;
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(state.mode==='slicer'&&state.sliced){
+   const layer=state.sliced.layers[clamp(state.layer,0,state.sliced.layers.length-1)];
+   if(!layer)return;
+   const all=[];layer.paths.forEach(pa=>pa.points.forEach(p=>all.push(p)));
+   const tr=fitTransform(all.length?all:[[-10,-10],[10,10]]);
+   // faint previous layer
+   const prev=state.sliced.layers[state.layer-1];
+   if(prev){ctx.strokeStyle='rgba(100,116,139,.35)';ctx.lineWidth=1;
+     prev.paths.forEach(pa=>{ctx.beginPath();
+       pa.points.forEach((p,i)=>{const s=tr.map(p);i?ctx.lineTo(s[0],s[1]):ctx.moveTo(s[0],s[1]);});
+       if(pa.closed)ctx.closePath();ctx.stroke();});}
+   layer.paths.forEach(pa=>{
+     ctx.strokeStyle=pa.kind==='perimeter'?'#38bdf8':'#a78bfa';
+     ctx.lineWidth=pa.kind==='perimeter'?2.2:1.4;
+     ctx.beginPath();
+     pa.points.forEach((p,i)=>{const s=tr.map(p);i?ctx.lineTo(s[0],s[1]):ctx.moveTo(s[0],s[1]);});
+     if(pa.closed)ctx.closePath();ctx.stroke();});
+   ctx.fillStyle='#94a3b8';ctx.font='14px system-ui';
+   ctx.fillText('第 '+(state.layer+1)+' / '+state.sliced.nLayers+' 層，Z='+layer.z.toFixed(2)+' mm',12,22);
+   return;
+ }
+ const parsed=state.parsed;if(!parsed)return;
+ const all=[];parsed.segments.forEach(sg=>{all.push(projectPt(sg.from));
+   sg.points.forEach(p=>all.push(projectPt(p)));});
+ const tr=fitTransform(all.length?all:[[0,0],[10,10]]);
+ const tNow=state.progress*parsed.totalTime;
+ const here=positionAtTime(parsed,tNow);
+ let acc=0;
+ parsed.segments.forEach((sg,i)=>{
+   const done=acc+sg.time<=tNow+1e-9, active=i===here.segIndex;
+   ctx.strokeStyle=done||active?'#f87171':(sg.type==='rapid'?'#64748b':'#38bdf8');
+   ctx.lineWidth=sg.type==='rapid'?1:2;
+   ctx.setLineDash(sg.type==='rapid'?[5,5]:[]);
+   ctx.beginPath();
+   const s0=tr.map(projectPt(sg.from));ctx.moveTo(s0[0],s0[1]);
+   sg.points.forEach(p=>{const s=tr.map(projectPt(p));ctx.lineTo(s[0],s[1]);});
+   ctx.stroke();ctx.setLineDash([]);
+   acc+=sg.time;
+ });
+ const tp=tr.map(projectPt(here.pos));
+ ctx.fillStyle='#fbbf24';ctx.beginPath();ctx.arc(tp[0],tp[1],7,0,7);ctx.fill();
+ ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle='#94a3b8';ctx.font='14px system-ui';
+ ctx.fillText('刀具位置 X'+here.pos[0].toFixed(1)+' Y'+here.pos[1].toFixed(1)+
+   ' Z'+here.pos[2].toFixed(1)+'（t='+fmtTime(tNow)+'）',12,22);
+}
+function setStats(rows){$('stats').innerHTML=rows.map(r=>
+ '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>').join('');}
+function refreshGcodeStats(){
+ const p=state.parsed;if(!p)return;
+ $('statsTitle').textContent='刀路統計（G-code）';
+ const b=p.bbox;
+ setStats([
+  ['路徑段數',p.segments.length],
+  ['切削/擠出長度',p.cutLength.toFixed(1)+' mm'],
+  ['快速移動長度 (G0)',p.rapidLength.toFixed(1)+' mm'],
+  ['估算總時間',fmtTime(p.totalTime)],
+  ['邊界盒 X',b.min[0].toFixed(1)+' ~ '+b.max[0].toFixed(1)+' mm'],
+  ['邊界盒 Y',b.min[1].toFixed(1)+' ~ '+b.max[1].toFixed(1)+' mm'],
+  ['邊界盒 Z',b.min[2].toFixed(1)+' ~ '+b.max[2].toFixed(1)+' mm'],
+  ['擠出耗材（E 總和）',p.filament>0?p.filament.toFixed(1)+' mm（'+(p.filament/1000).toFixed(2)+' m）':'—（無 E）'],
+  ['回抽次數',p.retracts],
+  ['不同 Z 高度層數',p.layers],
+  ['結束位置',p.endPos.map(v=>v.toFixed(1)).join(', ')]
+ ]);
+ $('notes').textContent=p.notes.length?('⚠️ 註記（'+p.notes.length+'）：\n'+p.notes.join('\n')):'';
+ $('progVal').textContent='— '+fmtTime(state.progress*p.totalTime)+' / '+fmtTime(p.totalTime);
+}
+function refreshSlicerStats(){
+ const s=state.sliced;if(!s)return;
+ $('statsTitle').textContent='切片統計（Slicer）';
+ const layer=s.layers[clamp(state.layer,0,s.layers.length-1)];
+ setStats([
+  ['總層數',s.nLayers],
+  ['目前預覽層',(state.layer+1)+'（Z='+layer.z.toFixed(2)+' mm，本層路徑 '+layer.length.toFixed(0)+' mm）'],
+  ['總擠出路徑長',(s.totalLength/1000).toFixed(1)+' m'],
+  ['估算列印時間',fmtTime(s.time)],
+  ['耗材長度（1.75mm 線材）',s.filamentM.toFixed(2)+' m'],
+  ['耗材重量（PLA 1.24 g/cm³）',s.filamentG.toFixed(1)+' g'],
+  ['填充密度',Math.round(s.opts.infill*100)+'%'],
+  ['外牆圈數 / 線寬',s.opts.perimeters+' 圈 / '+s.opts.lineW+' mm']
+ ]);
+ $('layerVal').textContent='— 第 '+(state.layer+1)+' / '+s.nLayers+' 層';
+}
+function loadGcode(text){
+ state.parsed=parseGcode(text);state.progress=1;state.playT=state.parsed.totalTime;
+ $('progress').value=1000;refreshGcodeStats();draw();return state.parsed;
+}
+function loadSample(key){
+ const s=SAMPLES[key];if(!s)return null;
+ $('gcodeText').value=s.code;return loadGcode(s.code);
+}
+function readSlicerOpts(){
+ return {shape:$('shape').value,sizeXY:parseFloat($('sizeXY').value)||40,
+  sizeZ:parseFloat($('sizeZ').value)||30,layerH:parseFloat($('layerH').value)||0.2,
+  lineW:parseFloat($('lineW').value)||0.45,perimeters:parseInt($('perims').value)||2,
+  infill:(parseFloat($('infill').value)||0)/100,speed:parseFloat($('printSpeed').value)||50};
+}
+function runSlice(){
+ state.sliced=sliceShape(readSlicerOpts());
+ $('layer').max=state.sliced.nLayers-1;
+ state.layer=clamp(state.layer,0,state.sliced.nLayers-1);
+ $('layer').value=state.layer;
+ refreshSlicerStats();draw();return state.sliced;
+}
+function setMode(m){
+ state.mode=m;
+ $('gcodeControls').hidden=m!=='gcode';
+ $('slicerControls').hidden=m!=='slicer';
+ $('modeGcode').className=m==='gcode'?'on':'alt';
+ $('modeSlicer').className=m==='slicer'?'on':'alt';
+ if(m==='slicer'&&!state.sliced)runSlice();
+ if(m==='slicer')refreshSlicerStats();else refreshGcodeStats();
+ draw();
+}
+
+/* wiring */
+Object.keys(SAMPLES).forEach(k=>{
+ const o=document.createElement('option');o.value=k;o.textContent=SAMPLES[k].label;
+ $('sample').appendChild(o);});
+$('sample').addEventListener('change',e=>loadSample(e.target.value));
+$('parseBtn').addEventListener('click',()=>loadGcode($('gcodeText').value));
+$('progress').addEventListener('input',e=>{
+ state.progress=parseFloat(e.target.value)/1000;
+ if(state.parsed)state.playT=state.progress*state.parsed.totalTime;
+ refreshGcodeStats();draw();});
+$('speed').addEventListener('change',e=>state.speed=parseFloat(e.target.value));
+$('viewMode').addEventListener('change',e=>{state.view=e.target.value;draw();});
+$('restartBtn').addEventListener('click',()=>{
+ state.progress=0;state.playT=0;$('progress').value=0;refreshGcodeStats();draw();});
+$('playBtn').addEventListener('click',()=>{
+ state.playing=!state.playing;
+ $('playBtn').textContent=state.playing?'⏸ 暫停':'▶ 播放';
+ if(state.playing&&state.progress>=1){state.progress=0;state.playT=0;}
+ state.lastTs=null;
+ if(state.playing&&typeof requestAnimationFrame==='function')requestAnimationFrame(tick);
+});
+function tick(ts){
+ if(!state.playing)return;
+ if(state.lastTs!=null&&state.parsed&&state.parsed.totalTime>0){
+   state.playT+=(ts-state.lastTs)/1000*state.speed;
+   if(state.playT>=state.parsed.totalTime){
+     state.playT=state.parsed.totalTime;state.playing=false;
+     $('playBtn').textContent='▶ 播放';}
+   state.progress=state.playT/state.parsed.totalTime;
+   $('progress').value=Math.round(state.progress*1000);
+   refreshGcodeStats();draw();
+ }
+ state.lastTs=ts;
+ if(state.playing&&typeof requestAnimationFrame==='function')requestAnimationFrame(tick);
+}
+$('downloadBtn').addEventListener('click',()=>{
+ try{
+   const blob=new Blob([$('gcodeText').value],{type:'text/plain'});
+   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+   a.download='program.gcode';a.click();
+   setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+ }catch(e){/* download unsupported in this environment */}
+});
+$('modeGcode').addEventListener('click',()=>setMode('gcode'));
+$('modeSlicer').addEventListener('click',()=>setMode('slicer'));
+$('sliceBtn').addEventListener('click',runSlice);
+['shape','sizeXY','sizeZ','layerH','lineW','perims','infill','printSpeed'].forEach(id=>
+ $(id).addEventListener('change',runSlice));
+$('layer').addEventListener('input',e=>{
+ state.layer=parseInt(e.target.value)||0;refreshSlicerStats();draw();});
+$('sliceToGcodeBtn').addEventListener('click',()=>{
+ if(!state.sliced)runSlice();
+ $('gcodeText').value=slicedToGcode(state.sliced);
+ setMode('gcode');loadGcode($('gcodeText').value);
+});
+
+loadSample('circle');
+runSlice();setMode('gcode');
+
+window.__app={parseGcode,arcPoints,positionAtTime,sliceShape,crossSection,
+ filamentEstimate,slicedToGcode,SAMPLES,state,loadGcode,loadSample,runSlice,setMode,fmtTime};
+</script>
+</body>
+</html>
